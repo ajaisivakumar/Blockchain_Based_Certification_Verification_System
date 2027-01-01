@@ -1,0 +1,398 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+enum UserRole {
+  ADMIN
+  ISSUER
+  VERIFIER
+}
+
+enum AuthorizationStatus {
+  PENDING
+  AUTHORIZED
+  REVOKED
+}
+
+enum JobStatus {
+  CREATED
+  RUNNING
+  WAITING_WALLET_APPROVAL
+  WAITING_BLOCKCHAIN_CONFIRMATION
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum ProcessingStage {
+  FOLDER_RECEIVED
+  PDF_VALIDATION
+  HASH_GENERATION
+  ADAPTIVE_BATCHING
+  MERKLE_GENERATION
+  PROOF_GENERATION
+  PHDAG_GENERATION
+  ETHEREUM_REGISTRATION
+  BLOCKCHAIN_CONFIRMATION
+  QR_GENERATION
+  QR_EMBEDDING
+  FINAL_ANCHORING
+  FINAL_CONFIRMATION
+  GOOGLE_DRIVE_UPLOAD
+  DATABASE_PERSISTENCE
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum BatchRegistrationStatus {
+  PENDING
+  WAITING_WALLET
+  SUBMITTED
+  CONFIRMED
+  FINAL_PENDING
+  FINAL_CONFIRMED
+  FAILED
+}
+
+enum ValidationStatus {
+  PENDING
+  VALID
+  INVALID
+}
+
+enum CertificateStatus {
+  VALIDATED
+  HASHED
+  BATCHED
+  ANCHORED
+  QR_EMBEDDED
+  FINAL_ANCHORED
+  COMPLETED
+  FAILED
+}
+
+enum DriveUploadStatus {
+  PENDING
+  UPLOADED
+  FAILED
+  SKIPPED
+}
+
+enum VerificationResult {
+  VALID
+  DOCUMENT_MODIFIED
+  NOT_REGISTERED
+  REVOKED
+  QR_CODE_NOT_FOUND
+  BLOCKCHAIN_UNAVAILABLE
+  INVALID_PROOF
+  PHDAG_INVALID
+}
+
+enum BlockchainTxType {
+  BATCH_REGISTRATION
+  FINAL_DOCUMENT_ANCHOR
+  CERTIFICATE_REVOCATION
+  ISSUER_AUTHORIZATION
+}
+
+model User {
+  id               String          @id @default(cuid())
+  name             String
+  email            String          @unique
+  passwordHash     String
+  role             UserRole        @default(VERIFIER)
+  walletAddress    String?         @unique
+  institutionId    String?
+  institution      Institution?    @relation(fields: [institutionId], references: [id])
+  jobs             ProcessingJob[]
+  verificationLogs VerificationLog[]
+  createdAt        DateTime        @default(now())
+  updatedAt        DateTime        @updatedAt
+
+  @@index([role])
+  @@index([institutionId])
+}
+
+model Institution {
+  id                  String              @id @default(cuid())
+  name                String
+  code                String              @unique
+  issuerWallet        String              @unique
+  authorizationStatus AuthorizationStatus @default(PENDING)
+  authorizedTxHash    String?
+  users               User[]
+  jobs                ProcessingJob[]
+  batches             Batch[]
+  certificates        Certificate[]
+  phdagNodes          PHDAGNode[]
+  createdAt           DateTime            @default(now())
+  updatedAt           DateTime            @updatedAt
+}
+
+model ProcessingJob {
+  id                 String                   @id @default(cuid())
+  institutionId      String
+  institution        Institution              @relation(fields: [institutionId], references: [id])
+  createdById        String
+  createdBy          User                     @relation(fields: [createdById], references: [id])
+  uploadedFolderName String
+  totalFiles         Int
+  validFiles         Int                      @default(0)
+  invalidFiles       Int                      @default(0)
+  duplicateFiles     Int                      @default(0)
+  processedFiles     Int                      @default(0)
+  failedFiles        Int                      @default(0)
+  currentStage       ProcessingStage          @default(FOLDER_RECEIVED)
+  status             JobStatus                @default(CREATED)
+  stageTimings       Json?
+  errorMessage       String?
+  cancelledRequested Boolean                  @default(false)
+  startedAt          DateTime?
+  completedAt        DateTime?
+  createdAt          DateTime                 @default(now())
+  updatedAt          DateTime                 @updatedAt
+  certificates       Certificate[]
+  rejectedFiles      JobRejectedFile[]
+  artifacts          JobArtifact[]
+  batches            Batch[]
+  events             ProcessingEvent[]
+  optimizationResult BatchOptimizationResult?
+
+  @@index([institutionId, createdAt])
+  @@index([createdById, createdAt])
+  @@index([status])
+}
+
+model JobRejectedFile {
+  id               String        @id @default(cuid())
+  jobId            String
+  job              ProcessingJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  originalFilename String
+  fileSizeBytes    Int
+  reason           String
+  category         String
+  createdAt        DateTime      @default(now())
+
+  @@index([jobId])
+}
+
+model JobArtifact {
+  id               String        @id @default(cuid())
+  jobId            String
+  job              ProcessingJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  certificateId    String        @unique
+  originalFilename String
+  originalBytes    Bytes?
+  processedBytes   Bytes?
+  sizeBytes        Int
+  cleanedUp        Boolean       @default(false)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+
+  @@index([jobId, cleanedUp])
+}
+
+model Batch {
+  id                         String                  @id @default(cuid())
+  batchNumber                Int
+  onChainBatchId             String                  @unique
+  jobId                      String
+  job                        ProcessingJob           @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  institutionId              String
+  institution                Institution             @relation(fields: [institutionId], references: [id])
+  certificateCount           Int
+  merkleRoot                 String
+  processedMerkleRoot        String?
+  merkleTreeData             Json?
+  phdagNodeHash              String?
+  blockchainTransactionHash  String?
+  finalAnchorTransactionHash String?
+  blockNumber                Int?
+  finalBlockNumber           Int?
+  gasUsed                    String?
+  finalGasUsed               String?
+  network                    String                  @default("sepolia")
+  chainId                    Int                     @default(11155111)
+  contractAddress            String?
+  registrationStatus         BatchRegistrationStatus @default(PENDING)
+  certificates               Certificate[]
+  phdagNode                  PHDAGNode?
+  createdAt                  DateTime                @default(now())
+  updatedAt                  DateTime                @updatedAt
+
+  @@index([jobId, batchNumber])
+  @@index([institutionId])
+  @@index([merkleRoot])
+}
+
+model PHDAGNode {
+  id                        String           @id @default(cuid())
+  nodeHash                  String           @unique
+  batchId                   String           @unique
+  batch                     Batch            @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  institutionId             String
+  institution               Institution      @relation(fields: [institutionId], references: [id])
+  parentHashes              String[]
+  merkleRoot                String
+  certificateCount          Int
+  algorithmVersion          Int              @default(1)
+  timestamp                 BigInt
+  blockchainTransactionHash String?
+  blockNumber               Int?
+  validationStatus          ValidationStatus @default(PENDING)
+  isHead                    Boolean          @default(false)
+  createdAt                 DateTime         @default(now())
+
+  @@index([institutionId, isHead])
+  @@index([createdAt])
+}
+
+model Certificate {
+  id                         String            @id
+  certificateNumber          String?
+  studentName                String?
+  course                     String?
+  issueDate                  String?
+  originalFilename           String
+  processedFilename          String?
+  fileSizeBytes              Int
+  originalHash               String
+  processedHash              String?
+  institutionId              String
+  institution                Institution       @relation(fields: [institutionId], references: [id])
+  jobId                      String
+  job                        ProcessingJob     @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  batchId                    String?
+  batch                      Batch?            @relation(fields: [batchId], references: [id])
+  leafIndex                  Int?
+  merkleLeaf                 String?
+  merkleProof                Json?
+  processedMerkleLeaf        String?
+  processedMerkleProof       Json?
+  qrPayload                  String?
+  qrOverlapWarning           Boolean           @default(false)
+  qrOverlapDetails           String?
+  driveFileId                String?
+  driveFolderId              String?
+  driveUploadStatus          DriveUploadStatus @default(PENDING)
+  driveError                 String?
+  ipfsCid                    String?
+  blockchainTransactionHash  String?
+  finalAnchorTransactionHash String?
+  chainId                    Int?
+  network                    String?
+  contractAddress            String?
+  status                     CertificateStatus @default(VALIDATED)
+  errorMessage               String?
+  revoked                    Boolean           @default(false)
+  revokedAt                  DateTime?
+  revocationTxHash           String?
+  revocationReason           String?
+  verificationLogs           VerificationLog[]
+  createdAt                  DateTime          @default(now())
+  updatedAt                  DateTime          @updatedAt
+
+  @@unique([institutionId, originalHash])
+  @@index([jobId])
+  @@index([batchId])
+  @@index([processedHash])
+  @@index([certificateNumber])
+}
+
+model ProcessingEvent {
+  id            String        @id @default(cuid())
+  jobId         String
+  job           ProcessingJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  certificateId String?
+  batchId       String?
+  stage         String
+  status        String
+  message       String
+  details       Json?
+  timestamp     DateTime      @default(now())
+
+  @@index([jobId, timestamp])
+}
+
+model VerificationLog {
+  id                   String             @id @default(cuid())
+  certificateId        String?
+  certificate          Certificate?       @relation(fields: [certificateId], references: [id], onDelete: SetNull)
+  uploadedFilename     String?
+  uploadedHash         String?
+  result               VerificationResult
+  checks               Json
+  verificationDuration Int
+  verifiedByUserId     String?
+  verifiedBy           User?              @relation(fields: [verifiedByUserId], references: [id], onDelete: SetNull)
+  timestamp            DateTime           @default(now())
+
+  @@index([certificateId])
+  @@index([verifiedByUserId, timestamp])
+  @@index([timestamp])
+}
+
+model BatchOptimizationResult {
+  id                   String        @id @default(cuid())
+  jobId                String        @unique
+  job                  ProcessingJob @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  algorithmVersion     Int           @default(1)
+  inputParameters      Json
+  constraints          Json
+  candidateEvaluations Json
+  selectedBatchSizes   Int[]
+  fixedBatchSizes      Int[]
+  estimatedCost        Json
+  actualGasUsed        String?
+  merkleConstructionMs Float
+  processingTime       Int
+  decisionReason       String
+  createdAt            DateTime      @default(now())
+}
+
+model BenchmarkExperiment {
+  id               String   @id @default(cuid())
+  certificateCount Int
+  executionMode    String
+  fixedBatchSize   Int
+  results          Json
+  createdById      String?
+  createdAt        DateTime @default(now())
+
+  @@index([createdById, createdAt])
+  @@index([createdAt])
+}
+
+model BlockchainTransaction {
+  id                String           @id @default(cuid())
+  txHash            String           @unique
+  txType            BlockchainTxType
+  createdById       String?
+  jobId             String?
+  batchId           String?
+  certificateId     String?
+  fromAddress       String
+  toAddress         String
+  network           String
+  chainId           Int
+  blockNumber       Int?
+  gasUsed           String?
+  effectiveGasPrice String?
+  status            String
+  parsedEvents      Json?
+  createdAt         DateTime         @default(now())
+  confirmedAt       DateTime?
+
+  @@index([createdById])
+  @@index([jobId])
+  @@index([batchId])
+  @@index([txType])
+}
